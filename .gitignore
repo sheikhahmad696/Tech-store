@@ -1,0 +1,10 @@
+node_modules/
+frontend/dist/
+dist/
+.env
+backend/.env
+backend/data/.jwt_secret
+backend/data/*.tmp
+backend/data/uploads/
+backend/data/invoices/
+.vercel

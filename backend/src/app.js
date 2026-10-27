@@ -1,0 +1,134 @@
+const path = require('path');
+const fs = require('fs');
+const express = require('express');
+const cors = require('cors');
+const cfg = require('./config');
+const db = require('./db');
+const { ensureSeed } = require('./seed');
+const { authenticate, optionalAuth, requireAdmin } = require('./auth');
+const settingsRoutes = require('./routes/settings');
+const { HttpError } = require('./util');
+
+let dbInitPromise = null;
+
+async function ensureDbInit() {
+  if (db.isConnected) return;
+  if (!dbInitPromise) {
+    dbInitPromise = (async () => {
+      try {
+        await db.init();
+        ensureSeed();
+        await db.flush();
+      } catch (err) {
+        dbInitPromise = null;
+        throw err;
+      }
+    })();
+  }
+  return dbInitPromise;
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+
+// Configure CORS
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests with no origin (like mobile apps, curl, or same-origin)
+      if (!origin) return callback(null, true);
+      return callback(null, true);
+    },
+    credentials: true,
+  })
+);
+
+app.use(express.json({ limit: '10mb' }));
+
+// Static uploads (products, categories, branding)
+app.use('/uploads', express.static(cfg.UPLOAD_DIR, { maxAge: '7d', fallthrough: true }));
+
+// Health check endpoint (can respond immediately)
+const healthHandler = (req, res) =>
+  res.json({
+    ok: true,
+    db: db.isConnected ? 'connected' : 'initializing',
+    timestamp: new Date().toISOString(),
+  });
+
+app.get('/api/health', healthHandler);
+app.get('/health', healthHandler);
+
+// Lazy DB initialization middleware for all API routes
+const initMiddleware = async (req, res, next) => {
+  try {
+    await ensureDbInit();
+    next();
+  } catch (err) {
+    console.error('[serverless] Database initialization error:', err.message);
+    res.status(500).json({
+      error: 'Database connection failed. Please ensure PostgreSQL / Supabase credentials are configured in environment variables.',
+      details: err.message,
+    });
+  }
+};
+
+// Create API Router
+const apiRouter = express.Router();
+apiRouter.use(initMiddleware);
+
+apiRouter.use('/branding', settingsRoutes.branding);
+apiRouter.use('/auth', require('./routes/auth'));
+apiRouter.use('/settings', settingsRoutes.router);
+apiRouter.use('/system', settingsRoutes.system);
+
+apiRouter.use('/users', authenticate, requireAdmin, require('./routes/users'));
+apiRouter.use('/categories', optionalAuth, require('./routes/categories'));
+apiRouter.use('/products', optionalAuth, require('./routes/products'));
+apiRouter.use('/inventory', authenticate, requireAdmin, require('./routes/inventory'));
+apiRouter.use('/shopkeepers', authenticate, require('./routes/shopkeepers'));
+apiRouter.use('/orders', optionalAuth, require('./routes/orders'));
+apiRouter.use('/reports', authenticate, requireAdmin, require('./routes/reports'));
+apiRouter.use('/export', authenticate, requireAdmin, require('./routes/export'));
+apiRouter.use('/audit', authenticate, requireAdmin, require('./routes/audit'));
+
+// Mount on /api
+app.use('/api', apiRouter);
+
+// Also fallback router in case Vercel rewrites stripped /api prefix
+app.use((req, res, next) => {
+  if (req.url.startsWith('/uploads') || req.url.startsWith('/api')) {
+    return next();
+  }
+  return apiRouter(req, res, next);
+});
+
+// 404 for unhandled API calls
+app.all(['/api', '/api/*'], (req, res, next) => next(new HttpError(404, 'API endpoint not found')));
+
+// Error handling middleware
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err instanceof HttpError) {
+    return res.status(err.status).json({ error: err.message, ...(err.extra || {}) });
+  }
+  if (err && err.name === 'MulterError') {
+    return res.status(400).json({
+      error: err.code === 'LIMIT_FILE_SIZE' ? 'Image is too large (max 5 MB)' : err.message,
+    });
+  }
+  console.error('[error]', err);
+  res.status(500).json({ error: 'Something went wrong on the server' });
+});
+
+module.exports = app;
+module.exports.app = app;
+module.exports.ensureDbInit = ensureDbInit;
