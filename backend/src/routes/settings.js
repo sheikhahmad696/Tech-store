@@ -68,7 +68,7 @@ router.delete('/logo', authenticate, requireAdmin, (req, res) => {
 const system = express.Router();
 system.post('/reload', authenticate, requireAdmin, asyncHandler(async (req, res) => {
   await db.reloadAll();
-  audit.log(req.user, `Data reloaded from ${db.isConnected ? 'Supabase (PostgreSQL)' : 'Database'}`, 'system', '');
+  audit.log(req.user, 'Data reloaded from Excel files', 'system', '');
   res.json({ ok: true });
 }));
 

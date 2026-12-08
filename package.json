@@ -1,17 +1,6 @@
 {
-  "name": "techshop",
-  "private": true,
-  "version": "1.0.0",
-  "engines": {
-    "node": ">=18"
-  },
-  "scripts": {
-    "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
-    "dev": "concurrently -n api,web -c blue,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
-    "build": "npm --prefix frontend install && npm --prefix frontend run build",
-    "start": "node backend/server.js"
-  },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
@@ -20,10 +9,21 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^6.9.16",
-    "pdf-lib": "^1.17.1",
-    "pg": "^8.23.1"
+    "pdf-lib": "^1.17.1"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
-  }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "techshop",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix frontend install && npm --prefix frontend run build",
+    "dev": "concurrently -n api,web -c blue,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
+    "install:all": "npm install && npm --prefix backend install && npm --prefix frontend install",
+    "start": "node backend/server.js"
+  },
+  "version": "1.0.0"
 }

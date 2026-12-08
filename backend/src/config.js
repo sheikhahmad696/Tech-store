@@ -23,7 +23,9 @@ try {
   // Gracefully ignored on read-only environments
 }
 
-// JWT secret: from env, otherwise generated once and kept next to the data files.
+// JWT secret: from env, otherwise generated once and kept next to the data
+// files (local development). There is deliberately NO hardcoded fallback
+// secret: without JWT_SECRET, sessions cannot survive a restart.
 function loadSecret() {
   if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
   try {
@@ -31,14 +33,21 @@ function loadSecret() {
     if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
     const s = crypto.randomBytes(48).toString('hex');
     fs.writeFileSync(f, s, { mode: 0o600 });
+    console.warn('[config] WARNING: JWT_SECRET is not set. A random secret was generated and saved to data/.jwt_secret (local development only). Set JWT_SECRET in production — sessions will not survive restarts without it.');
     return s;
   } catch {
-    return 'techshop_jwt_default_secret_vercel_2026';
+    console.warn('[config] WARNING: JWT_SECRET is not set and no secret could be saved. Using a random in-memory secret — all sessions will be invalidated on restart. Set the JWT_SECRET environment variable.');
+    return crypto.randomBytes(48).toString('hex');
   }
+}
+
+if (isVercel && !process.env.JWT_SECRET) {
+  console.warn('[config] WARNING: JWT_SECRET is not set on Vercel. Sessions will break on every cold start. Set JWT_SECRET in the Vercel dashboard (Settings > Environment Variables).');
 }
 
 module.exports = {
   PORT: Number(process.env.PORT) || 5000,
+  IS_VERCEL: isVercel,
   DATA_DIR,
   UPLOAD_DIR,
   INVOICE_DIR,
@@ -51,14 +60,10 @@ module.exports = {
   ADMIN_EMAIL: process.env.ADMIN_EMAIL || 'admin@techshop.pk',
   ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'Admin@123',
   SEED_DEMO: String(process.env.SEED_DEMO || 'false') === 'true',
-  DB_DRIVER: process.env.DB_DRIVER || 'postgres',
-  DB_URL: process.env.DATABASE_URL || process.env.POSTGRES_URL || '',
-  DB_HOST: process.env.DB_HOST || 'db.bbwrxujampaqpxggeplr.supabase.co',
-  DB_PORT: Number(process.env.DB_PORT) || 5432,
-  DB_USER: process.env.DB_USER || 'postgres',
-  DB_PASSWORD: process.env.DB_PASSWORD || '',
-  DB_NAME: process.env.DB_NAME || 'postgres',
-  DB_SSL: String(process.env.DB_SSL ?? 'true') === 'true',
+  // Vercel Blob token (Vercel only): syncs the Excel workbooks so data
+  // survives restarts and redeploys. Empty locally — plain files in
+  // backend/data/ are used instead. See VERCEL_DEPLOYMENT.md.
+  BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN || '',
   SMTP: {
     host: process.env.SMTP_HOST || '',
     port: Number(process.env.SMTP_PORT) || 587,

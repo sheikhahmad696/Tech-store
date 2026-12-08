@@ -26,11 +26,11 @@ async function main() {
   }
 
   const server = app.listen(cfg.PORT, () => {
-    console.log(`TechShop API running on http://localhost:${cfg.PORT} (database: Supabase PostgreSQL [${cfg.DB_HOST}])`);
+    console.log(`TechShop API running on http://localhost:${cfg.PORT} (storage: Excel files in ${cfg.DATA_DIR})`);
   });
 
   const shutdown = async () => {
-    console.log('Flushing data changes to database...');
+    console.log('Flushing data changes to Excel files...');
     server.close();
     try {
       await db.flush();

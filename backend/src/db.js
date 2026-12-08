@@ -1,12 +1,27 @@
 /**
  * Database Layer for TechShop.
  *
- * PostgreSQL (Supabase) database engine with zero-latency in-memory caching
- * and automatic write-through persistence.
+ * Excel-file storage engine: all data lives in .xlsx workbooks under
+ * DATA_DIR (one file per schema "file", one sheet per table, header row =
+ * column names — see schema.json). Reads are served from an in-memory
+ * cache; every insert/update/remove updates the cache immediately and
+ * schedules a debounced (~0.3 s) atomic write of the whole workbook
+ * (temp file + rename, retried if the file is locked, e.g. open in
+ * Excel). On Vercel the workbooks are additionally synced to Vercel Blob
+ * — see ./blob-store.js — because the serverless filesystem is ephemeral.
  */
+const fs = require('fs');
+const path = require('path');
+const ExcelJS = require('exceljs');
 const schema = require('./schema.json');
-const { DB_NAME, DB_HOST, DB_PORT, DB_URL } = require('./config');
-const postgres = require('./postgres');
+const cfg = require('./config');
+const blobStore = require('./blob-store');
+
+const WRITE_DEBOUNCE_MS = 300;
+const WRITE_RETRY_MS = 5000;
+const WRITE_MAX_RETRIES = 12;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function coerce(raw, type) {
   if (raw === null || raw === undefined) return blankFor(type);
@@ -26,10 +41,69 @@ function coerce(raw, type) {
 
 const blankFor = (type) => (type === 'n' ? 0 : type === 'b' ? true : '');
 
+/** Normalise an ExcelJS cell value to a plain JS value. */
+function cellValue(v) {
+  if (v === null || v === undefined) return null;
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === 'object') {
+    if (typeof v.text === 'string') return v.text; // rich text
+    if (v.result !== undefined) return cellValue(v.result); // formula result
+    return null;
+  }
+  return v;
+}
+
+/** Value written to a cell for a column of the given type. */
+function excelValue(val, type) {
+  if (type === 'n') return Number(val) || 0;
+  if (type === 'b') return Boolean(val);
+  return String(val ?? '');
+}
+
+/** Unique workbook files in schema order, each with its [tableName, def] pairs. */
+const FILES = (() => {
+  const map = new Map();
+  for (const [name, def] of Object.entries(schema)) {
+    if (!map.has(def.file)) map.set(def.file, []);
+    map.get(def.file).push([name, def]);
+  }
+  return [...map.entries()];
+})();
+const FILE_NAMES = FILES.map(([f]) => f);
+function tablesOf(file) {
+  return FILES.find(([f]) => f === file)[1];
+}
+
+/** Read one sheet into coerced row objects. Columns are matched by header
+ *  name, so a hand-edited file with reordered columns still loads. */
+function readSheet(ws, def) {
+  const headerRow = ws.getRow(1);
+  const colIndex = new Map();
+  headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    const h = String(cellValue(cell.value) ?? '').trim();
+    if (h) colIndex.set(h, colNumber);
+  });
+  const rows = [];
+  ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+    if (rowNumber === 1) return; // header
+    const out = {};
+    let hasValue = false;
+    for (const [col, type] of def.columns) {
+      const idx = colIndex.get(col);
+      const raw = idx ? cellValue(row.getCell(idx).value) : null;
+      if (raw !== null && raw !== undefined && raw !== '') hasValue = true;
+      out[col] = coerce(raw, type);
+    }
+    if (hasValue) rows.push(out);
+  });
+  return rows;
+}
+
 class Table {
   constructor(db, name, def) {
     this.db = db;
     this.name = name;
+    this.file = def.file;
     this.pk = def.pk;
     this.cols = def.columns;
     this.rows = [];
@@ -89,7 +163,7 @@ class Table {
     this.rows.push(row);
     this.map.set(this._key(row[this.pk]), row);
 
-    this.db.persistInsert(this.name, row);
+    this.db.markDirty(this.file);
     return { ...row };
   }
 
@@ -107,7 +181,7 @@ class Table {
       }
     }
 
-    this.db.persistUpdate(this.name, this.pk, key, changes, row);
+    this.db.markDirty(this.file);
     return { ...row };
   }
 
@@ -117,7 +191,7 @@ class Table {
     this.map.delete(key);
     this.rows = this.rows.filter((r) => this._key(r[this.pk]) !== key);
 
-    this.db.persistRemove(this.name, this.pk, key);
+    this.db.markDirty(this.file);
     return true;
   }
 
@@ -129,7 +203,7 @@ class Table {
     this.rows = this.rows.filter((r) => !keySet.has(this._key(r[this.pk])));
     for (const k of removeKeys) this.map.delete(k);
 
-    this.db.persistRemoveWhere(this.name, this.pk, removeKeys);
+    this.db.markDirty(this.file);
     return removeKeys.length;
   }
 }
@@ -137,8 +211,11 @@ class Table {
 class DB {
   constructor() {
     this.tables = {};
-    this.queue = Promise.resolve();
     this.isConnected = false;
+    this.dirty = new Set();
+    this.timers = new Map();
+    this.chains = new Map();
+    this.blobEnabled = false;
 
     for (const [name, def] of Object.entries(schema)) {
       this.tables[name] = new Table(this, name, def);
@@ -146,156 +223,161 @@ class DB {
     }
   }
 
-  queueOperation(op) {
-    this.queue = this.queue
-      .then(async () => {
-        try {
-          await op();
-        } catch (err) {
-          console.error('[pg] Operation error:', err.message || err);
-        }
-      })
-      .catch((err) => {
-        console.error('[pg] Unhandled queue error:', err);
-      });
-    return this.queue;
+  /** Mark a workbook dirty: it is written ~0.3 s after the last change. */
+  markDirty(file) {
+    if (!this.isConnected) return; // init() writes new workbooks itself
+    this.dirty.add(file);
+    if (this.timers.has(file)) clearTimeout(this.timers.get(file));
+    this.timers.set(
+      file,
+      setTimeout(() => {
+        this.timers.delete(file);
+        this._enqueueWrite(file);
+      }, WRITE_DEBOUNCE_MS)
+    );
   }
 
-  persistInsert(tableName, row) {
-    this.queueOperation(async () => {
-      const def = schema[tableName];
-      const cols = [];
-      const placeholders = [];
-      const values = [];
-      const updateClauses = [];
+  /** Serialize writes per file so two saves of the same workbook never overlap. */
+  _enqueueWrite(file) {
+    const prev = this.chains.get(file) || Promise.resolve();
+    const next = prev
+      .then(() => this._writeFile(file))
+      .catch((err) => console.error(`[db] Write failed for ${file}:`, err.message || err));
+    this.chains.set(file, next);
+    return next;
+  }
 
-      let idx = 1;
-      for (const [col, type] of def.columns) {
-        cols.push(`"${col}"`);
-        placeholders.push(`$${idx++}`);
-        let val = row[col];
-        if (type === 'b') val = !!val;
-        else if (type === 'n') val = Number(val) || 0;
-        else val = String(val ?? '');
-        values.push(val);
-
-        if (col !== def.pk) {
-          updateClauses.push(`"${col}" = EXCLUDED."${col}"`);
-        }
+  /** Build the workbook buffer for one file from the current cache. */
+  async _buildWorkbook(file) {
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'TechShop';
+    for (const [name, def] of tablesOf(file)) {
+      const ws = wb.addWorksheet(def.sheet);
+      const header = ws.addRow(def.columns.map(([c]) => c));
+      header.font = { bold: true };
+      for (const row of this.tables[name].rows) {
+        ws.addRow(def.columns.map(([c, t]) => excelValue(row[c], t)));
       }
+    }
+    return wb.xlsx.writeBuffer();
+  }
 
-      let sql = `INSERT INTO "${tableName}" (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
-      if (updateClauses.length > 0) {
-        sql += ` ON CONFLICT ("${def.pk}") DO UPDATE SET ${updateClauses.join(', ')};`;
-      } else {
-        sql += ` ON CONFLICT ("${def.pk}") DO NOTHING;`;
+  /**
+   * Atomic local write (temp file + rename, retried while the file is
+   * locked) followed by a Blob upload when Blob sync is on.
+   * Returns true on success; on persistent failure the file stays dirty
+   * so the next change (or flush) retries it.
+   */
+  async _writeFile(file, attempt = 0) {
+    const buffer = Buffer.from(await this._buildWorkbook(file));
+    const finalPath = path.join(cfg.DATA_DIR, file);
+    const tmpPath = path.join(cfg.DATA_DIR, `.${file}.tmp`);
+    try {
+      fs.mkdirSync(cfg.DATA_DIR, { recursive: true });
+      fs.writeFileSync(tmpPath, buffer);
+      fs.renameSync(tmpPath, finalPath);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        /* already gone */
       }
-
-      const pool = postgres.getPool();
-      await pool.query(sql, values);
-    });
-  }
-
-  persistUpdate(tableName, pk, id, patch, fullRow) {
-    this.queueOperation(async () => {
-      const def = schema[tableName];
-      const setClauses = [];
-      const values = [];
-
-      let idx = 1;
-      for (const [col, type] of def.columns) {
-        if (col === def.pk) continue;
-        if (patch[col] !== undefined) {
-          setClauses.push(`"${col}" = $${idx++}`);
-          let val = patch[col];
-          if (type === 'b') val = !!val;
-          else if (type === 'n') val = Number(val) || 0;
-          else val = String(val ?? '');
-          values.push(val);
-        }
+      if (attempt < WRITE_MAX_RETRIES) {
+        console.warn(
+          `[db] Could not write ${file} (${err.code || err.message}) — retrying in ${WRITE_RETRY_MS / 1000}s. Close the file in Excel if it is open.`
+        );
+        await sleep(WRITE_RETRY_MS);
+        return this._writeFile(file, attempt + 1);
       }
-
-      if (!setClauses.length) return;
-      values.push(id);
-
-      const sql = `UPDATE "${tableName}" SET ${setClauses.join(', ')} WHERE "${pk}" = $${idx};`;
-      const pool = postgres.getPool();
-      await pool.query(sql, values);
-    });
+      console.error(`[db] Giving up writing ${file} after ${WRITE_MAX_RETRIES} retries:`, err.message || err);
+      this.dirty.add(file);
+      return false;
+    }
+    this.dirty.delete(file);
+    if (this.blobEnabled) {
+      try {
+        await blobStore.upload(file, buffer);
+      } catch (err) {
+        console.error(`[db] Blob upload failed for ${file}:`, err.message || err);
+        this.dirty.add(file);
+        return false;
+      }
+    }
+    return true;
   }
 
-  persistRemove(tableName, pk, id) {
-    this.queueOperation(async () => {
-      const sql = `DELETE FROM "${tableName}" WHERE "${pk}" = $1;`;
-      const pool = postgres.getPool();
-      await pool.query(sql, [id]);
-    });
+  /** Read one workbook from disk into the cache. Returns { exists, rows }. */
+  async _readFile(file) {
+    const filePath = path.join(cfg.DATA_DIR, file);
+    if (!fs.existsSync(filePath)) return { exists: false, rows: 0 };
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(filePath);
+    let total = 0;
+    for (const [name, def] of tablesOf(file)) {
+      const ws = wb.getWorksheet(def.sheet);
+      const rows = ws ? readSheet(ws, def) : [];
+      this.tables[name]._reset(rows);
+      total += rows.length;
+    }
+    return { exists: true, rows: total };
   }
 
-  persistRemoveWhere(tableName, pk, ids) {
-    if (!ids || !ids.length) return;
-    this.queueOperation(async () => {
-      const placeholders = ids.map((_, i) => `$${i + 1}`).join(', ');
-      const sql = `DELETE FROM "${tableName}" WHERE "${pk}" IN (${placeholders});`;
-      const pool = postgres.getPool();
-      await pool.query(sql, ids);
-    });
+  /** Load one workbook; creates it (headers only) when it does not exist yet. */
+  async _loadFile(file) {
+    const { exists, rows } = await this._readFile(file);
+    if (!exists) await this._writeFile(file);
+    return rows;
   }
 
   async init() {
-    console.log(`[db] Connecting to Supabase (PostgreSQL) database${DB_URL ? ' via DB_URL' : `: ${DB_HOST}:${DB_PORT} / ${DB_NAME}`}`);
-    const isReachable = await postgres.testConnection();
+    fs.mkdirSync(cfg.DATA_DIR, { recursive: true });
 
-    if (!isReachable) {
-      const msg = `Could not connect to PostgreSQL. Please verify network connection and credentials.`;
-      console.error(`[db] ❌ ${msg}`);
-      throw new Error(msg);
+    this.blobEnabled = blobStore.enabled();
+    if (this.blobEnabled) {
+      try {
+        const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+        console.log(`[db] Vercel Blob sync on — downloaded ${downloaded.length} workbook(s)`);
+      } catch (err) {
+        console.error('[db] Blob download failed — continuing with local files only:', err.message || err);
+        this.blobEnabled = false;
+      }
+    } else if (cfg.IS_VERCEL) {
+      console.warn(
+        '[db] WARNING: BLOB_READ_WRITE_TOKEN is not set. Excel files are stored in /tmp and WILL BE LOST on redeploy or instance restart. Create a Vercel Blob store and set BLOB_READ_WRITE_TOKEN to persist data.'
+      );
     }
 
-    // Ensure all tables exist
-    await postgres.initDatabase();
-
-    // Load data from PostgreSQL tables
-    const pool = postgres.getPool();
     let totalRows = 0;
-
-    for (const [name, def] of Object.entries(schema)) {
-      const t = this.tables[name];
-      const res = await pool.query(`SELECT * FROM "${name}" ORDER BY "${def.pk}" ASC;`);
-      const coerced = res.rows.map((r) => {
-        const row = {};
-        for (const [col, type] of def.columns) {
-          row[col] = coerce(r[col], type);
-        }
-        return row;
-      });
-      t._reset(coerced);
-      totalRows += coerced.length;
-    }
+    for (const [file] of FILES) totalRows += await this._loadFile(file);
 
     this.isConnected = true;
-    console.log(`[db] ✓ Connected to Supabase (${DB_NAME})! Loaded ${totalRows} records.`);
+    console.log(
+      `[db] ✓ Excel storage ready — ${FILES.length} workbooks, ${totalRows} records in ${cfg.DATA_DIR}${this.blobEnabled ? ' (synced with Vercel Blob)' : ''}.`
+    );
   }
 
-  /** Wait until all pending PostgreSQL queries have completed. */
+  /** Wait until all pending workbook writes (local + Blob) have completed. */
   async flush() {
-    await this.queue;
+    for (const t of this.timers.values()) clearTimeout(t);
+    this.timers.clear();
+    const pending = [];
+    for (const file of [...this.dirty]) pending.push(this._enqueueWrite(file));
+    await Promise.all(pending);
+    // Also await any writes that were already in flight when flush was called.
+    await Promise.all([...this.chains.values()]);
   }
 
+  /** Re-read every workbook from disk into the cache (after hand-editing the files). */
   async reloadAll() {
     await this.flush();
-    const pool = postgres.getPool();
-    for (const [name, def] of Object.entries(schema)) {
-      const res = await pool.query(`SELECT * FROM "${name}" ORDER BY "${def.pk}" ASC;`);
-      const coerced = res.rows.map((r) => {
-        const row = {};
-        for (const [col, type] of def.columns) {
-          row[col] = coerce(r[col], type);
-        }
-        return row;
-      });
-      this.tables[name]._reset(coerced);
+    if (this.blobEnabled) {
+      try {
+        await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+      } catch (err) {
+        console.error('[db] Blob re-download failed during reload:', err.message || err);
+      }
     }
+    for (const [file] of FILES) await this._readFile(file);
   }
 }
 

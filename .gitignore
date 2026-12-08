@@ -4,6 +4,7 @@ dist/
 .env
 backend/.env
 backend/data/.jwt_secret
+backend/data/*.xlsx
 backend/data/*.tmp
 backend/data/uploads/
 backend/data/invoices/

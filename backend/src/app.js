@@ -75,7 +75,7 @@ const initMiddleware = async (req, res, next) => {
   } catch (err) {
     console.error('[serverless] Database initialization error:', err.message);
     res.status(500).json({
-      error: 'Database connection failed. Please ensure PostgreSQL / Supabase credentials are configured in environment variables.',
+      error: 'Data storage initialization failed. Please try again — if the problem continues, check the server logs.',
       details: err.message,
     });
   }

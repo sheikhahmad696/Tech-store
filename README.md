@@ -1,13 +1,10 @@
 # TechShop - Order, Invoice & Inventory System
 
-React (mobile-first) + Node/Express. **Data stored in MySQL (XAMPP)** with automatic table creation, write-through caching, and Excel fallback/export support.
+React (mobile-first) + Node/Express. **Data is stored in Excel files** — no database to install or manage. The server keeps data in memory and writes the workbooks back ~0.3 s after each change (atomic write), with an optional Vercel Blob sync so the files also survive on Vercel.
 
 ## Quick start
 
-1. **Start MySQL in XAMPP**: Open XAMPP Control Panel and click **Start** next to MySQL.
-2. Install & run:
-
-Requires Node.js 18 or newer.
+No database needed. Requires Node.js 18 or newer.
 
 ```bash
 npm run install:all        # installs root, backend and frontend packages
@@ -31,6 +28,10 @@ npm run build      # builds the React app into frontend/dist
 npm start          # the API now also serves the web app on http://localhost:5000
 ```
 
+### Deploying to Vercel
+
+See [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md). In short: no database is needed, but set `JWT_SECRET` and `BLOB_READ_WRITE_TOKEN` (from a Vercel Blob store) so your data and logins survive restarts and redeploys.
+
 ## The Excel "database" (`backend/data/`)
 
 | File | Sheets |
@@ -44,11 +45,12 @@ npm start          # the API now also serves the web app on http://localhost:500
 | `settings.xlsx` | Settings (company, invoice template, WhatsApp) |
 | `audit_log.xlsx` | AuditLog |
 
-* Starter files are included; `python backend/tools/generate_excels.py --force` recreates them. Missing files are also created automatically on startup.
+* The files are created automatically on startup if they are missing (with a header row per sheet). The mapping of tables to files/sheets/columns lives in `backend/src/schema.json`.
 * The server keeps data in memory and writes the files ~0.3 s after each change (atomic write). If a file is open in Excel on Windows it cannot be written: the server retries every 5 s and logs a message - close the file.
 * You may edit the files by hand (keep the header row). Then use **Excel Export > Reload data from Excel files** (or restart the server).
 * Quantity prices live in one cell, e.g. `1-9:1000 | 10-49:900 | 50+:800`.
 * Run **one** server instance only (a file database cannot be shared by two processes). Back up the `data` folder regularly.
+* `npm run db:status` (in `backend/`) prints a row count per table; `npm run db:init` creates the workbooks without starting the server.
 
 ## Features
 
@@ -71,7 +73,7 @@ npm start          # the API now also serves the web app on http://localhost:500
 
 ## Notes & limits
 
-* Excel files are fine for a small team and thousands of products/orders; for heavy concurrent use move to a real database later (all data access is in `backend/src/db.js` and `services/`).
+* Excel files are fine for a small team and thousands of products/orders; for heavy concurrent use a real database would be needed later (all data access is in `backend/src/db.js` and `services/`).
 * Invoice PDFs use standard Latin fonts; characters such as Urdu script print as `?`. Tell me if you need Urdu names on invoices (a font can be embedded).
-* Uploaded images and archived invoice PDFs are in `backend/data/uploads` and `backend/data/invoices`.
+* Uploaded images and archived invoice PDFs are in `backend/data/uploads` and `backend/data/invoices`. On Vercel these live in `/tmp` and do **not** persist across restarts/redeploys — only the 8 data workbooks are synced to Blob (see VERCEL_DEPLOYMENT.md).
 * Not included yet (listed as "later" in your requirements): Google/Microsoft login and two-factor authentication.
