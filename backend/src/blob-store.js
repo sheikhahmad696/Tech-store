@@ -66,11 +66,19 @@ async function listBlobs() {
 
 /**
  * Download one workbook from Blob into `dir` using a record from listBlobs().
+ *
+ * The store is private, so the download goes through the SDK's authenticated
+ * `get()` with `useCache: false` — a plain fetch of the blob URL would be
+ * rejected, and a CDN-cached copy could return the pre-upload version.
  */
 async function downloadBlob(dir, file, blob) {
-  const res = await fetch(blob.url);
-  if (!res.ok) throw new Error(`Blob download failed for ${file}: HTTP ${res.status}`);
-  fs.writeFileSync(path.join(dir, file), Buffer.from(await res.arrayBuffer()));
+  const s = sdk();
+  if (!s) throw new Error('@vercel/blob is not installed — cannot download workbooks');
+  const res = await s.get(blob.pathname, { access: 'private', token: getToken(), useCache: false });
+  if (!res) throw new Error(`Blob not found: ${file}`);
+  const chunks = [];
+  for await (const chunk of res.stream) chunks.push(chunk);
+  fs.writeFileSync(path.join(dir, file), Buffer.concat(chunks));
 }
 
 /**
@@ -96,8 +104,12 @@ async function downloadAll(dir, files) {
 async function upload(file, buffer) {
   const s = sdk();
   if (!s) return false;
+  // The store is private: uploading with public access is rejected
+  // ("Cannot use public access on a private store"), so every save was
+  // silently lost. Private access also keeps the shop's data from being
+  // downloadable by anyone who learns a blob URL.
   await s.put(pathname(file), buffer, {
-    access: 'public',
+    access: 'private',
     addRandomSuffix: false,
     allowOverwrite: true,
     token: getToken(),
