@@ -81,7 +81,7 @@ function ProductForm({ id, cats, onClose, onSaved }) {
       const p = existing.data.product;
       setF({ ...p, tiers: p.tiers.length ? p.tiers.map((t) => ({ min: t.min, max: t.max ?? '', price: t.price })) : [emptyTier()] });
     } else if (!editing) {
-      setF({ name: '', sku: '', category_id: '', subcategory_id: '', brand: '', description: '', purchase_price: '', selling_price: '', discount_type: 'none', discount_value: '', tiers: [emptyTier()], stock_qty: '', min_stock: 10, active: true });
+      setF({ name: '', sku: '', category_id: '', brand: '', description: '', purchase_price: '', selling_price: '', discount_type: 'none', discount_value: '', tiers: [emptyTier()], stock_qty: '', min_stock: 10, active: true });
     }
   }, [existing.data, editing]);
 
@@ -108,7 +108,6 @@ function ProductForm({ id, cats, onClose, onSaved }) {
   if (!f) return <Modal title="Product" onClose={onClose}><Loading /></Modal>;
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const top = cats.filter((c) => !c.parent_id && (c.active || c.id === f.category_id));
-  const subs = cats.filter((c) => c.parent_id === Number(f.category_id));
   const final = (() => {
     const price = num(f.selling_price);
     if (f.discount_type === 'percent') return price - (price * num(f.discount_value)) / 100;
@@ -156,8 +155,7 @@ function ProductForm({ id, cats, onClose, onSaved }) {
           <div className="form-grid">
             <Field label="Product name"><input value={f.name} onChange={set('name')} placeholder="e.g. Wireless Bluetooth Earbuds" /></Field>
             <Field label="Product code / SKU"><input value={f.sku} onChange={set('sku')} placeholder="e.g. WBE-001" /></Field>
-            <Field label="Category"><select value={f.category_id} onChange={(e) => setF({ ...f, category_id: e.target.value, subcategory_id: '' })}><option value="">Select...</option>{top.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
-            <Field label="Subcategory"><select value={f.subcategory_id || ''} onChange={set('subcategory_id')} disabled={!subs.length}><option value="">None</option>{subs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+            <Field label="Category"><select value={f.category_id} onChange={set('category_id')}><option value="">Select...</option>{top.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
             <Field label="Brand"><input value={f.brand} onChange={set('brand')} placeholder="e.g. Anker, Samsung" /></Field>
             <Field label="Status"><select value={String(f.active)} onChange={(e) => setF({ ...f, active: e.target.value === 'true' })}><option value="true">Active</option><option value="false">Inactive</option></select></Field>
             <Field label="Description" full><textarea rows={2} value={f.description} onChange={set('description')} placeholder="Product features and specifications..." /></Field>
