@@ -71,6 +71,9 @@ app.get('/health', healthHandler);
 const initMiddleware = async (req, res, next) => {
   try {
     await ensureDbInit();
+    // Another serverless instance may have saved since this one started;
+    // pull in any newer workbooks before this request reads or writes.
+    await db.syncFromBlob();
     next();
   } catch (err) {
     console.error('[serverless] Database initialization error:', err.message);
@@ -84,6 +87,34 @@ const initMiddleware = async (req, res, next) => {
 // Create API Router
 const apiRouter = express.Router();
 apiRouter.use(initMiddleware);
+
+// Persist every change BEFORE answering. Writes are debounced (~0.3 s) and
+// a Vercel serverless instance can freeze the moment the response is sent,
+// so a save that only returns "Saved" may never reach disk or Blob — the
+// record silently vanishes on the next request. Awaiting the flush here
+// guarantees a successful response means the Excel workbooks are written
+// locally AND uploaded to Blob. GETs are untouched (nothing to persist).
+apiRouter.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const origJson = res.json.bind(res);
+  const origSend = res.send.bind(res);
+  let persisted = false;
+  const persist = async () => {
+    if (!persisted) {
+      persisted = true;
+      await db.flush();
+    }
+  };
+  res.json = async (body) => {
+    await persist();
+    return origJson(body);
+  };
+  res.send = async (body) => {
+    await persist();
+    return origSend(body);
+  };
+  next();
+});
 
 apiRouter.use('/branding', settingsRoutes.branding);
 apiRouter.use('/auth', require('./routes/auth'));

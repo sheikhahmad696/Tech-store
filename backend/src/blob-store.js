@@ -50,24 +50,44 @@ function sdk() {
 }
 
 /**
+ * List the workbooks currently in Blob.
+ * Returns a Map of file name -> blob record ({ url, uploadedAt, size }).
+ */
+async function listBlobs() {
+  const s = sdk();
+  if (!s) return new Map();
+  const token = getToken();
+  const pfx = prefix();
+  const { blobs } = await s.list({ prefix: pfx, token });
+  const out = new Map();
+  for (const b of blobs) out.set(b.pathname.slice(pfx.length), b);
+  return out;
+}
+
+/**
+ * Download one workbook from Blob into `dir` using a record from listBlobs().
+ */
+async function downloadBlob(dir, file, blob) {
+  const res = await fetch(blob.url);
+  if (!res.ok) throw new Error(`Blob download failed for ${file}: HTTP ${res.status}`);
+  fs.writeFileSync(path.join(dir, file), Buffer.from(await res.arrayBuffer()));
+}
+
+/**
  * Download every workbook present in Blob into `dir`.
- * Returns the list of files downloaded (missing ones are simply skipped).
+ * Returns the list of files downloaded, each with its Blob upload time
+ * ({ file, uploadedAt }). Missing files are simply skipped.
  */
 async function downloadAll(dir, files) {
   const s = sdk();
   if (!s) return [];
-  const token = getToken();
-  const pfx = prefix();
-  const { blobs } = await s.list({ prefix: pfx, token });
-  const byName = new Map(blobs.map((b) => [b.pathname.slice(pfx.length), b]));
+  const blobs = await listBlobs();
   const downloaded = [];
   for (const file of files) {
-    const b = byName.get(file);
+    const b = blobs.get(file);
     if (!b) continue;
-    const res = await fetch(b.url);
-    if (!res.ok) throw new Error(`Blob download failed for ${file}: HTTP ${res.status}`);
-    fs.writeFileSync(path.join(dir, file), Buffer.from(await res.arrayBuffer()));
-    downloaded.push(file);
+    await downloadBlob(dir, file, b);
+    downloaded.push({ file, uploadedAt: new Date(b.uploadedAt).getTime() });
   }
   return downloaded;
 }
@@ -85,4 +105,4 @@ async function upload(file, buffer) {
   return true;
 }
 
-module.exports = { enabled, pathname, downloadAll, upload };
+module.exports = { enabled, pathname, listBlobs, downloadBlob, downloadAll, upload };

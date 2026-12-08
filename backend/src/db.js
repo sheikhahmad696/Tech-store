@@ -216,6 +216,10 @@ class DB {
     this.timers = new Map();
     this.chains = new Map();
     this.blobEnabled = false;
+    // Blob upload time (ms) of the version our cache currently reflects,
+    // per workbook. Used by syncFromBlob() to spot newer copies uploaded
+    // by another serverless instance. Empty when Blob sync is off.
+    this.blobVersions = new Map();
 
     for (const [name, def] of Object.entries(schema)) {
       this.tables[name] = new Table(this, name, def);
@@ -297,6 +301,7 @@ class DB {
     if (this.blobEnabled) {
       try {
         await blobStore.upload(file, buffer);
+        this.blobVersions.set(file, Date.now());
       } catch (err) {
         console.error(`[db] Blob upload failed for ${file}:`, err.message || err);
         this.dirty.add(file);
@@ -336,6 +341,7 @@ class DB {
     if (this.blobEnabled) {
       try {
         const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+        for (const { file, uploadedAt } of downloaded) this.blobVersions.set(file, uploadedAt);
         console.log(`[db] Vercel Blob sync on — downloaded ${downloaded.length} workbook(s)`);
       } catch (err) {
         console.error('[db] Blob download failed — continuing with local files only:', err.message || err);
@@ -367,12 +373,53 @@ class DB {
     await Promise.all([...this.chains.values()]);
   }
 
+  /**
+   * Re-download any workbook that changed in Blob since we last synced.
+   *
+   * Vercel runs many serverless instances of this app, each with its own
+   * in-memory cache. Without this, an instance that has been warm for a
+   * while keeps serving stale data after another instance saved a change
+   * (e.g. a product save failing with "Please choose a category" because
+   * this instance's cache does not have the just-created category).
+   * One cheap Blob list call per request; only changed workbooks are
+   * downloaded. Files with unflushed local changes are skipped — the
+   * in-memory copy is newer than Blob. Never throws: on any failure the
+   * request continues with the cached data and the error is logged.
+   */
+  async syncFromBlob() {
+    if (!this.blobEnabled) return;
+    let blobs;
+    try {
+      blobs = await blobStore.listBlobs();
+    } catch (err) {
+      console.error('[db] Blob sync check failed — continuing with cached data:', err.message || err);
+      return;
+    }
+    for (const [file] of FILES) {
+      if (this.dirty.has(file)) continue;
+      const b = blobs.get(file);
+      if (!b) continue;
+      const known = this.blobVersions.get(file) || 0;
+      const uploadedAt = new Date(b.uploadedAt).getTime();
+      if (uploadedAt > known) {
+        try {
+          await blobStore.downloadBlob(cfg.DATA_DIR, file, b);
+          await this._readFile(file);
+          this.blobVersions.set(file, uploadedAt);
+        } catch (err) {
+          console.error(`[db] Blob re-download failed for ${file} — continuing with cached data:`, err.message || err);
+        }
+      }
+    }
+  }
+
   /** Re-read every workbook from disk into the cache (after hand-editing the files). */
   async reloadAll() {
     await this.flush();
     if (this.blobEnabled) {
       try {
-        await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+        const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+        for (const { file, uploadedAt } of downloaded) this.blobVersions.set(file, uploadedAt);
       } catch (err) {
         console.error('[db] Blob re-download failed during reload:', err.message || err);
       }
