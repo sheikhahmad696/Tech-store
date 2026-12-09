@@ -47,14 +47,13 @@ Both the **React Frontend (Vite SPA)** and **Node.js / Express Backend** are con
    |---|---|---|
    | `BLOB_READ_WRITE_TOKEN` | Token of the Blob store created in step 3 (auto-added when you connect the store) | **Yes — without it, data is lost on redeploy/restart** |
    | `JWT_SECRET` | A secure random string (e.g. 32+ characters). Without it, everyone is logged out on every cold start | **Yes** |
-   | `ADMIN_EMAIL` | Admin email (e.g. `admin@techshop.pk`) | Optional |
-   | `ADMIN_PASSWORD` | Admin password (e.g. `Admin@123`) | Optional |
-   | `SEED_DEMO` | Set to `true` if you want demo products/categories auto-seeded on first run | Optional |
+   | `ADMIN_EMAIL` | Admin email (e.g. `techshop@admin.com`) | Optional |
+   | `ADMIN_PASSWORD` | Admin password of your choice | Optional |
 
    No database variables are needed. If an old deployment still has `DATABASE_URL`, `DB_HOST`, `DB_PASSWORD` or similar variables set, **delete them** — they are no longer read.
 
 5. **Click Deploy:**
-   Vercel will install dependencies, build the frontend into `frontend/dist`, and package `api/index.js` into serverless functions. On first run the 8 workbooks are created empty in Blob (plus the admin/demo users from step 4).
+   Vercel will install dependencies, build the frontend into `frontend/dist`, and package `api/index.js` into serverless functions. On first run the 8 workbooks are created empty in Blob (plus the admin user from step 4).
 
 ---
 

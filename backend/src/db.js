@@ -9,6 +9,15 @@
  * (temp file + rename, retried if the file is locked, e.g. open in
  * Excel). On Vercel the workbooks are additionally synced to Vercel Blob
  * — see ./blob-store.js — because the serverless filesystem is ephemeral.
+ *
+ * Automatic sharding: one Excel sheet holds at most 1,048,576 rows. When
+ * a table's current shard reaches that limit (configurable via
+ * EXCEL_ROLLOVER_ROWS, see config.js), new inserts roll over to a new
+ * shard workbook (e.g. orders_2.xlsx, same sheet name inside). Reads
+ * aggregate across all shards, ids keep sequencing across shards, and
+ * only the affected shard is written. Blob sync discovers shard files
+ * from the Blob listing and the local directory, so shards survive
+ * restarts and redeploys.
  */
 const fs = require('fs');
 const path = require('path');
@@ -74,6 +83,22 @@ function tablesOf(file) {
   return FILES.find(([f]) => f === file)[1];
 }
 
+/** Rollover limit: max data rows per Excel sheet (Excel's own limit). */
+const ROLLOVER_ROWS = cfg.ROLLOVER_ROWS;
+
+/** Shard workbook name for a base file + shard index (1 = the base file). */
+function shardFile(file, idx) {
+  return idx <= 1 ? file : file.replace(/\.xlsx$/, `_${idx}.xlsx`);
+}
+
+/** Split a workbook name into { base, shard }; null when it is not one of ours. */
+function parseShardFile(file) {
+  const m = /^(.+)_(\d+)\.xlsx$/.exec(file);
+  if (m && FILE_NAMES.includes(`${m[1]}.xlsx`)) return { base: `${m[1]}.xlsx`, shard: Number(m[2]) };
+  if (FILE_NAMES.includes(file)) return { base: file, shard: 1 };
+  return null;
+}
+
 /** Read one sheet into coerced row objects. Columns are matched by header
  *  name, so a hand-edited file with reordered columns still loads. */
 function readSheet(ws, def) {
@@ -109,6 +134,13 @@ class Table {
     this.rows = [];
     this.map = new Map();
     this.seq = 0;
+    // Sharding: which shard workbook each row lives in (pk key -> shard
+    // index), how many rows each shard holds, and the shard new inserts
+    // go to. `rows` always holds the aggregated rows across all shards,
+    // so services reading .rows directly see the full table.
+    this.shardOf = new Map();
+    this.shardCounts = new Map([[1, 0]]);
+    this.currentShard = 1;
   }
 
   _key(id) {
@@ -121,10 +153,23 @@ class Table {
     return r;
   }
 
-  _reset(rows) {
-    this.rows = rows;
-    this.map = new Map(rows.map((r) => [this._key(r[this.pk]), r]));
-    this.seq = this.pk === 'id' ? rows.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) : 0;
+  /** Replace one shard's rows (after loading that shard's workbook). */
+  _resetShard(shard, rows) {
+    const shardKeys = new Set();
+    for (const [k, s] of this.shardOf) if (s === shard) shardKeys.add(k);
+    this.rows = this.rows.filter((r) => !shardKeys.has(this._key(r[this.pk])));
+    for (const k of shardKeys) this.map.delete(k);
+    for (const r of rows) {
+      this.rows.push(r);
+      this.map.set(this._key(r[this.pk]), r);
+      this.shardOf.set(this._key(r[this.pk]), shard);
+    }
+    this.shardCounts.set(shard, rows.length);
+    if (shard > this.currentShard) this.currentShard = shard;
+    this.seq = this.pk === 'id' ? this.rows.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) : 0;
+    // Keep a deterministic order (ids ascend across shards).
+    if (this.pk === 'id') this.rows.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+    else this.rows.sort((a, b) => String(a[this.pk]).localeCompare(String(b[this.pk])));
   }
 
   all() {
@@ -160,10 +205,18 @@ class Table {
       if (!row.id) row.id = ++this.seq;
       else if (row.id > this.seq) this.seq = row.id;
     }
+    // Roll over to a new shard workbook when the current one is full.
+    if ((this.shardCounts.get(this.currentShard) || 0) >= ROLLOVER_ROWS) {
+      this.currentShard += 1;
+      this.shardCounts.set(this.currentShard, 0);
+    }
+    const shard = this.currentShard;
     this.rows.push(row);
     this.map.set(this._key(row[this.pk]), row);
+    this.shardOf.set(this._key(row[this.pk]), shard);
+    this.shardCounts.set(shard, (this.shardCounts.get(shard) || 0) + 1);
 
-    this.db.markDirty(this.file);
+    this.db.markDirty(shardFile(this.file, shard));
     return { ...row };
   }
 
@@ -181,17 +234,20 @@ class Table {
       }
     }
 
-    this.db.markDirty(this.file);
+    this.db.markDirty(shardFile(this.file, this.shardOf.get(key) || 1));
     return { ...row };
   }
 
   remove(id) {
     const key = this._key(id);
     if (!this.map.has(key)) return false;
+    const shard = this.shardOf.get(key) || 1;
     this.map.delete(key);
+    this.shardOf.delete(key);
+    this.shardCounts.set(shard, Math.max(0, (this.shardCounts.get(shard) || 0) - 1));
     this.rows = this.rows.filter((r) => this._key(r[this.pk]) !== key);
 
-    this.db.markDirty(this.file);
+    this.db.markDirty(shardFile(this.file, shard));
     return true;
   }
 
@@ -200,10 +256,17 @@ class Table {
     if (!toRemove.length) return 0;
     const removeKeys = toRemove.map((r) => this._key(r[this.pk]));
     const keySet = new Set(removeKeys);
+    const shards = new Set();
+    for (const r of toRemove) {
+      const s = this.shardOf.get(this._key(r[this.pk])) || 1;
+      shards.add(s);
+      this.shardCounts.set(s, Math.max(0, (this.shardCounts.get(s) || 0) - 1));
+      this.shardOf.delete(this._key(r[this.pk]));
+    }
     this.rows = this.rows.filter((r) => !keySet.has(this._key(r[this.pk])));
     for (const k of removeKeys) this.map.delete(k);
 
-    this.db.markDirty(this.file);
+    for (const s of shards) this.db.markDirty(shardFile(this.file, s));
     return removeKeys.length;
   }
 }
@@ -220,6 +283,8 @@ class DB {
     // per workbook. Used by syncFromBlob() to spot newer copies uploaded
     // by another serverless instance. Empty when Blob sync is off.
     this.blobVersions = new Map();
+    // Every workbook file we know about (base files + discovered shards).
+    this.knownFiles = new Set(FILE_NAMES);
 
     for (const [name, def] of Object.entries(schema)) {
       this.tables[name] = new Table(this, name, def);
@@ -251,15 +316,18 @@ class DB {
     return next;
   }
 
-  /** Build the workbook buffer for one file from the current cache. */
+  /** Build the workbook buffer for one file (one shard) from the current cache. */
   async _buildWorkbook(file) {
+    const { base, shard } = parseShardFile(file) || { base: file, shard: 1 };
     const wb = new ExcelJS.Workbook();
     wb.creator = 'TechShop';
-    for (const [name, def] of tablesOf(file)) {
+    for (const [name, def] of tablesOf(base)) {
       const ws = wb.addWorksheet(def.sheet);
       const header = ws.addRow(def.columns.map(([c]) => c));
       header.font = { bold: true };
-      for (const row of this.tables[name].rows) {
+      const table = this.tables[name];
+      for (const row of table.rows) {
+        if ((table.shardOf.get(table._key(row[table.pk])) || 1) !== shard) continue;
         ws.addRow(def.columns.map(([c, t]) => excelValue(row[c], t)));
       }
     }
@@ -311,27 +379,61 @@ class DB {
     return true;
   }
 
-  /** Read one workbook from disk into the cache. Returns { exists, rows }. */
+  /** Read one workbook (one shard) from disk into the cache. Returns { exists, rows }. */
   async _readFile(file) {
+    const parsed = parseShardFile(file);
+    if (!parsed) return { exists: false, rows: 0 };
+    const { base, shard } = parsed;
     const filePath = path.join(cfg.DATA_DIR, file);
-    if (!fs.existsSync(filePath)) return { exists: false, rows: 0 };
+    if (!fs.existsSync(filePath)) {
+      // A shard that no longer exists holds no rows.
+      for (const [name] of tablesOf(base)) this.tables[name]._resetShard(shard, []);
+      return { exists: false, rows: 0 };
+    }
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(filePath);
     let total = 0;
-    for (const [name, def] of tablesOf(file)) {
+    for (const [name, def] of tablesOf(base)) {
       const ws = wb.getWorksheet(def.sheet);
       const rows = ws ? readSheet(ws, def) : [];
-      this.tables[name]._reset(rows);
+      this.tables[name]._resetShard(shard, rows);
       total += rows.length;
     }
+    this.knownFiles.add(file);
     return { exists: true, rows: total };
   }
 
   /** Load one workbook; creates it (headers only) when it does not exist yet. */
   async _loadFile(file) {
     const { exists, rows } = await this._readFile(file);
-    if (!exists) await this._writeFile(file);
+    // Only the base workbook is created on first run; shard workbooks are
+    // created on demand when a table rolls over.
+    if (!exists && parseShardFile(file).shard === 1) await this._writeFile(file);
     return rows;
+  }
+
+  /** Workbook files present in the local data directory. */
+  _listLocalFiles() {
+    try {
+      return fs.readdirSync(cfg.DATA_DIR).filter((f) => f.endsWith('.xlsx'));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Base files + their shards, base first then _2, _3, ... in order. */
+  _orderedFiles() {
+    const out = [];
+    for (const [file] of FILES) {
+      out.push(file);
+      const shards = this._listLocalFiles()
+        .map((f) => parseShardFile(f))
+        .filter((p) => p && p.base === file && p.shard > 1)
+        .sort((a, b) => a.shard - b.shard)
+        .map((p) => shardFile(p.base, p.shard));
+      out.push(...shards);
+    }
+    return out;
   }
 
   async init() {
@@ -340,7 +442,11 @@ class DB {
     this.blobEnabled = blobStore.enabled();
     if (this.blobEnabled) {
       try {
-        const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+        const blobs = await blobStore.listBlobs();
+        const candidates = new Set(FILE_NAMES);
+        for (const name of blobs.keys()) if (parseShardFile(name)) candidates.add(name);
+        for (const name of this._listLocalFiles()) if (parseShardFile(name)) candidates.add(name);
+        const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, [...candidates]);
         for (const { file, uploadedAt } of downloaded) this.blobVersions.set(file, uploadedAt);
         console.log(`[db] Vercel Blob sync on — downloaded ${downloaded.length} workbook(s)`);
       } catch (err) {
@@ -353,12 +459,14 @@ class DB {
       );
     }
 
+    const ordered = this._orderedFiles();
     let totalRows = 0;
-    for (const [file] of FILES) totalRows += await this._loadFile(file);
+    for (const file of ordered) totalRows += await this._loadFile(file);
 
     this.isConnected = true;
+    const extraShards = ordered.length - FILES.length;
     console.log(
-      `[db] ✓ Excel storage ready — ${FILES.length} workbooks, ${totalRows} records in ${cfg.DATA_DIR}${this.blobEnabled ? ' (synced with Vercel Blob)' : ''}.`
+      `[db] ✓ Excel storage ready — ${FILES.length} workbooks${extraShards ? ` + ${extraShards} shard(s)` : ''}, ${totalRows} records in ${cfg.DATA_DIR}${this.blobEnabled ? ' (synced with Vercel Blob)' : ''}.`
     );
   }
 
@@ -395,7 +503,12 @@ class DB {
       console.error('[db] Blob sync check failed — continuing with cached data:', err.message || err);
       return;
     }
-    for (const [file] of FILES) {
+    // Base files + every shard either side knows about (a shard created by
+    // another instance appears here as a new Blob listing entry).
+    const candidates = new Set(this.knownFiles);
+    for (const name of blobs.keys()) if (parseShardFile(name)) candidates.add(name);
+    for (const name of this._listLocalFiles()) if (parseShardFile(name)) candidates.add(name);
+    for (const file of candidates) {
       if (this.dirty.has(file)) continue;
       const b = blobs.get(file);
       if (!b) continue;
@@ -418,13 +531,26 @@ class DB {
     await this.flush();
     if (this.blobEnabled) {
       try {
-        const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, FILE_NAMES);
+        const blobs = await blobStore.listBlobs();
+        const candidates = new Set(this.knownFiles);
+        for (const name of blobs.keys()) if (parseShardFile(name)) candidates.add(name);
+        for (const name of this._listLocalFiles()) if (parseShardFile(name)) candidates.add(name);
+        const downloaded = await blobStore.downloadAll(cfg.DATA_DIR, [...candidates]);
         for (const { file, uploadedAt } of downloaded) this.blobVersions.set(file, uploadedAt);
       } catch (err) {
         console.error('[db] Blob re-download failed during reload:', err.message || err);
       }
     }
-    for (const [file] of FILES) await this._readFile(file);
+    const sorted = [...this.knownFiles].sort((a, b) => {
+      const pa = parseShardFile(a) || { base: a, shard: 1 };
+      const pb = parseShardFile(b) || { base: b, shard: 1 };
+      return pa.base.localeCompare(pb.base) || pa.shard - pb.shard;
+    });
+    for (const file of sorted) await this._readFile(file);
+    // Pick up any shard files that appeared on disk since init.
+    for (const name of this._listLocalFiles()) {
+      if (parseShardFile(name) && !this.knownFiles.has(name)) await this._readFile(name);
+    }
   }
 }
 

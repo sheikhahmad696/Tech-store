@@ -103,11 +103,6 @@ export function Login() {
     catch (ex) { setErr(ex.message); } finally { setBusy(false); }
   }
 
-  const fillDemo = (demoId, demoPw) => {
-    setId(demoId);
-    setPw(demoPw);
-  };
-
   return (
     <Shell
       title="Welcome back"
@@ -124,7 +119,7 @@ export function Login() {
               autoComplete="username"
               value={id}
               onChange={(e) => setId(e.target.value)}
-              placeholder="e.g. admin@techshop.pk"
+              placeholder="e.g. techshop@admin.com"
               required
             />
           </div>
@@ -159,25 +154,6 @@ export function Login() {
         <button className="lg-submit" disabled={busy}>
           {busy ? <><span className="lg-spin" /> Signing in...</> : <>Sign In <ArrowRight size={18} /></>}
         </button>
-
-        <div className="lg-divider"><span>Quick demo access</span></div>
-
-        <div className="lg-demo">
-          <button
-            type="button"
-            className="lg-demo-btn"
-            onClick={() => fillDemo('admin@techshop.pk', 'Admin@123')}
-          >
-            <ShieldCheck size={16} /> Admin demo
-          </button>
-          <button
-            type="button"
-            className="lg-demo-btn"
-            onClick={() => fillDemo('sales@techshop.pk', 'Sales@123')}
-          >
-            <ClipboardList size={16} /> Sales demo
-          </button>
-        </div>
       </form>
     </Shell>
   );

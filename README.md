@@ -16,10 +16,9 @@ Open http://localhost:5173 (on a phone on the same Wi-Fi: `http://<your-pc-ip>:5
 
 | Account | Login | Password |
 |---|---|---|
-| Admin | `admin@techshop.pk` | `Admin@123` |
-| Demo team member | `sales@techshop.pk` | `Sales@123` |
+| Admin | `techshop@admin.com` | Default admin password — change it after the first sign-in (Account page) |
 
-**Change both passwords after the first sign-in** (Account page) or delete the demo user (Team & Users > Deactivate).
+**Change the admin password after the first sign-in** (Account page).
 
 ### Production (one process)
 

@@ -72,4 +72,14 @@ router.put('/:id', (req, res) => {
   res.json({ user: publicUser(updated) });
 });
 
+router.delete('/:id', (req, res) => {
+  const u = db.users.find(req.params.id);
+  if (!u) throw notFound('User not found');
+  if (u.id === req.user.id) throw bad('You cannot delete your own account');
+  if (u.role === 'admin' && u.active && activeAdmins(u.id) === 0) throw bad('At least one active admin is required');
+  db.users.remove(u.id);
+  audit.log(req.user, 'User deleted', 'user', u.id, `${u.name} (${u.email})`);
+  res.json({ ok: true });
+});
+
 module.exports = router;

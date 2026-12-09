@@ -57,9 +57,13 @@ module.exports = {
   JWT_EXPIRES: process.env.JWT_EXPIRES || '12h',
   CLIENT_ORIGIN: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
   PUBLIC_URL: process.env.PUBLIC_URL || 'http://localhost:5173',
-  ADMIN_EMAIL: process.env.ADMIN_EMAIL || 'admin@techshop.pk',
-  ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'Admin@123',
-  SEED_DEMO: String(process.env.SEED_DEMO || 'false') === 'true',
+  ADMIN_EMAIL: process.env.ADMIN_EMAIL || 'techshop@admin.com',
+  ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'Admin@987',
+  // Max data rows per Excel sheet before new inserts roll over to a new
+  // shard workbook (e.g. orders_2.xlsx). Excel itself caps a sheet at
+  // 1,048,576 rows; override with EXCEL_ROLLOVER_ROWS to test with a
+  // small limit. See db.js sharding.
+  ROLLOVER_ROWS: Number(process.env.EXCEL_ROLLOVER_ROWS) || 1048576,
   // Vercel Blob token (Vercel only): syncs the Excel workbooks so data
   // survives restarts and redeploys. Empty locally — plain files in
   // backend/data/ are used instead. See VERCEL_DEPLOYMENT.md.

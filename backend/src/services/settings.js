@@ -1,7 +1,37 @@
 const db = require('../db');
-const seed = require('../seed-data.json');
 
-const DEFAULTS = seed.settings;
+// Default shop/invoice settings. These values used to live in
+// seed-data.json; they were moved here verbatim when that demo-data file
+// was deleted so the settings defaults survive without it. Values are
+// unchanged — edit them in the Settings UI, not here.
+const DEFAULTS = {
+  company_name: 'TechShop Mobile & Tech Accessories',
+  company_address: 'Shop #12, Tech Plaza, Blue Area, Islamabad',
+  company_phone: '+92 310 5662767 | +92 328 7618114',
+  company_email: 'sales@techshop.pk',
+  company_web: 'www.techshop.pk',
+  logo: '',
+  invoice_prefix: 'TS',
+  order_prefix: 'TS',
+  order_start: '10001',
+  tax_label: 'Sales Tax / GST',
+  tax_percent: '0',
+  bank_name: 'Meezan Bank Ltd.',
+  account_title: 'TechShop Traders',
+  iban: 'PK36MEZN0000000000',
+  wallet: 'EasyPaisa / JazzCash: 0300-000000',
+  terms: '1. 7-days checking warranty on accessories (original box required).\n2. Official invoice must be presented for any claim or exchange.\n3. No return or refund without sales receipt.',
+  footer: 'Thank you for shopping with TechShop! Visit again for original tech accessories.',
+  signature_label: 'Authorized Signature & Stamp',
+  wa_enabled: 'false',
+  wa_phone_number_id: '',
+  wa_access_token: '',
+  wa_api_version: 'v20.0',
+  wa_template_name: '',
+  wa_template_lang: 'en',
+  wa_country_code: '92',
+  wa_message: 'TechShop Order #{order_no}\n\nYour order has been placed successfully.\nTotal: Rs. {total}\n\nInvoice attached.',
+};
 const SECRET_KEYS = ['wa_access_token'];
 
 function getAll() {
