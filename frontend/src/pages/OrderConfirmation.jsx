@@ -112,7 +112,7 @@ export default function OrderConfirmation() {
         {/* Actions Bar */}
         <div className="confirm-actions-bar">
           <a 
-            href={WA_LINK('923000000000', waMessage)}
+            href={WA_LINK('923049696806', waMessage)}
             target="_blank" 
             rel="noopener noreferrer" 
             className="btn btn-emerald btn-lg"

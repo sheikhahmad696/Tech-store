@@ -7,7 +7,7 @@ const db = require('../db');
 const DEFAULTS = {
   company_name: 'TechShop Mobile & Tech Accessories',
   company_address: 'Shop #12, Tech Plaza, Blue Area, Islamabad',
-  company_phone: '+92 310 5662767 | +92 328 7618114',
+  company_phone: '0304 9696806',
   company_email: 'sales@techshop.pk',
   company_web: 'www.techshop.pk',
   logo: '',

@@ -20,7 +20,7 @@ export default function StoreLayout() {
 
       {/* Floating WhatsApp Action Pill */}
       <a 
-        href="https://wa.me/?text=Hi%20TechShop%2C%20I%20have%20an%20inquiry%20about%20your%20products" 
+        href="https://wa.me/923049696806?text=Hi%20TechShop%2C%20I%20have%20an%20inquiry%20about%20your%20products" 
         target="_blank" 
         rel="noopener noreferrer" 
         className="floating-wa-btn" 
