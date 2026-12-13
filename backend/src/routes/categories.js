@@ -4,7 +4,8 @@ const audit = require('../services/audit');
 const { serializeCategory } = require('../services/catalog');
 const { requireAdmin } = require('../auth');
 const { uploader, removeUpload } = require('../upload');
-const { bad, notFound, nowISO } = require('../util');
+const { storeImage, deleteImage } = require('../image-store');
+const { bad, notFound, nowISO, asyncHandler } = require('../util');
 
 const router = express.Router();
 const upload = uploader('categories');
@@ -56,32 +57,34 @@ router.put('/:id', requireAdmin, (req, res) => {
   res.json({ category: serializeCategory(c) });
 });
 
-router.delete('/:id', requireAdmin, (req, res) => {
+router.delete('/:id', requireAdmin, asyncHandler(async (req, res) => {
   const c = db.categories.find(req.params.id);
   if (!c) throw notFound('Category not found');
   if (db.categories.count((x) => x.parent_id === c.id)) throw bad('This category has subcategories. Delete or move them first, or deactivate the category instead.');
   if (db.products.count((p) => p.category_id === c.id || p.subcategory_id === c.id)) throw bad('Products are using this category. Deactivate it instead of deleting.');
-  removeUpload('categories', c.image);
+  await deleteImage('categories', c.image);
   db.categories.remove(c.id);
   audit.log(req.user, 'Category deleted', 'category', c.id, c.name);
   res.json({ ok: true });
-});
+}));
 
-router.post('/:id/image', requireAdmin, upload.single('image'), (req, res) => {
+router.post('/:id/image', requireAdmin, upload.single('image'), asyncHandler(async (req, res) => {
   const c = db.categories.find(req.params.id);
   if (!c) { if (req.file) removeUpload('categories', req.file.filename); throw notFound('Category not found'); }
   if (!req.file) throw bad('Choose an image to upload');
-  removeUpload('categories', c.image);
-  const updated = db.categories.update(c.id, { image: req.file.filename, updated_at: nowISO() });
+  await deleteImage('categories', c.image);
+  // Blob URL when configured, bare filename (local disk) in local dev.
+  const stored = await storeImage('categories', req.file);
+  const updated = db.categories.update(c.id, { image: stored, updated_at: nowISO() });
   audit.log(req.user, 'Category image changed', 'category', c.id, c.name);
   res.json({ category: serializeCategory(updated) });
-});
+}));
 
-router.delete('/:id/image', requireAdmin, (req, res) => {
+router.delete('/:id/image', requireAdmin, asyncHandler(async (req, res) => {
   const c = db.categories.find(req.params.id);
   if (!c) throw notFound('Category not found');
-  removeUpload('categories', c.image);
+  await deleteImage('categories', c.image);
   res.json({ category: serializeCategory(db.categories.update(c.id, { image: '', updated_at: nowISO() })) });
-});
+}));
 
 module.exports = router;

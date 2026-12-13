@@ -6,7 +6,8 @@ const { serializeProduct, normalizeProduct, imageList } = require('../services/c
 const { computeFinalPrice } = require('../pricing');
 const { requireAdmin } = require('../auth');
 const { uploader, removeUpload } = require('../upload');
-const { bad, notFound, nowISO, num, round2, includesCI, paginate } = require('../util');
+const { storeImage, deleteImage } = require('../image-store');
+const { bad, notFound, nowISO, num, round2, includesCI, paginate, asyncHandler } = require('../util');
 
 const router = express.Router();
 const upload = uploader('products', { maxFiles: 10 });
@@ -61,12 +62,15 @@ router.get('/:id', (req, res) => {
 
 const skuTaken = (sku, exceptId) => db.products.findOne((p) => p.id !== exceptId && p.sku.toLowerCase() === sku.toLowerCase());
 
-router.post('/', requireAdmin, upload.array('images', MAX_IMAGES), (req, res) => {
+router.post('/', requireAdmin, upload.array('images', MAX_IMAGES), asyncHandler(async (req, res) => {
   const f = normalizeProduct(req.body || {}, null);
   if (skuTaken(f.sku)) throw bad(`Product code "${f.sku}" is already used by another product`);
   const opening = Math.max(0, Math.floor(num((req.body || {}).stock_qty)));
   const now = nowISO();
-  const fileNames = (req.files || []).map((f) => f.filename);
+  // Uploaded files go to Blob (public URL stored) when configured, or stay
+  // on local disk (bare filename stored) in local dev — see image-store.js.
+  const fileNames = [];
+  for (const file of req.files || []) fileNames.push(await storeImage('products', file));
   const row = { ...f, images: fileNames.join(','), stock_qty: opening, created_at: now, updated_at: now };
   row.final_price = computeFinalPrice(row);
   const p = db.products.insert(row);
@@ -75,7 +79,7 @@ router.post('/', requireAdmin, upload.array('images', MAX_IMAGES), (req, res) =>
   }
   audit.log(req.user, 'Product created', 'product', p.id, `${p.name} (${p.sku}) - Rs. ${p.selling_price}`);
   res.status(201).json({ product: serializeProduct(p, true) });
-});
+}));
 
 router.put('/:id', requireAdmin, (req, res) => {
   const old = db.products.find(req.params.id);
@@ -95,42 +99,44 @@ router.put('/:id', requireAdmin, (req, res) => {
   res.json({ product: serializeProduct(p, true) });
 });
 
-router.delete('/:id', requireAdmin, (req, res) => {
+router.delete('/:id', requireAdmin, asyncHandler(async (req, res) => {
   const p = db.products.find(req.params.id);
   if (!p) throw notFound('Product not found');
-  imageList(p).forEach((f) => removeUpload('products', f));
+  for (const f of imageList(p)) await deleteImage('products', f);
   db.products.remove(p.id);
   audit.log(req.user, 'Product deleted', 'product', p.id, `${p.name} (${p.sku})`);
   res.json({ ok: true });
-});
+}));
 
 // ---------- images ----------
 const saveImages = (p, list) => db.products.update(p.id, { images: list.join(','), updated_at: nowISO() });
 
-router.post('/:id/images', requireAdmin, upload.array('images', MAX_IMAGES), (req, res) => {
+router.post('/:id/images', requireAdmin, upload.array('images', MAX_IMAGES), asyncHandler(async (req, res) => {
   const p = db.products.find(req.params.id);
-  const files = (req.files || []).map((f) => f.filename);
-  if (!p) { files.forEach((f) => removeUpload('products', f)); throw notFound('Product not found'); }
+  const files = req.files || [];
+  if (!p) { files.forEach((f) => removeUpload('products', f.filename)); throw notFound('Product not found'); }
   if (!files.length) throw bad('Choose at least one image');
   const list = imageList(p);
-  if (list.length + files.length > MAX_IMAGES) { files.forEach((f) => removeUpload('products', f)); throw bad(`A product can have up to ${MAX_IMAGES} images`); }
-  const updated = saveImages(p, [...list, ...files]);
-  audit.log(req.user, 'Product images added', 'product', p.id, `${p.name}: ${files.length} image(s)`);
+  if (list.length + files.length > MAX_IMAGES) { files.forEach((f) => removeUpload('products', f.filename)); throw bad(`A product can have up to ${MAX_IMAGES} images`); }
+  const stored = [];
+  for (const file of files) stored.push(await storeImage('products', file));
+  const updated = saveImages(p, [...list, ...stored]);
+  audit.log(req.user, 'Product images added', 'product', p.id, `${p.name}: ${stored.length} image(s)`);
   res.json({ product: serializeProduct(updated, true) });
-});
+}));
 
-router.put('/:id/images/:file', requireAdmin, upload.single('image'), (req, res) => { // replace one image
+router.put('/:id/images/:file', requireAdmin, upload.single('image'), asyncHandler(async (req, res) => { // replace one image
   const p = db.products.find(req.params.id);
   const list = p ? imageList(p) : [];
   const i = list.indexOf(req.params.file);
   if (!p || i < 0) { if (req.file) removeUpload('products', req.file.filename); throw notFound('Image not found'); }
   if (!req.file) throw bad('Choose an image');
-  removeUpload('products', list[i]);
-  list[i] = req.file.filename;
+  await deleteImage('products', list[i]);
+  list[i] = await storeImage('products', req.file);
   const updated = saveImages(p, list);
   audit.log(req.user, 'Product image replaced', 'product', p.id, p.name);
   res.json({ product: serializeProduct(updated, true) });
-});
+}));
 
 router.post('/:id/images/:file/primary', requireAdmin, (req, res) => {
   const p = db.products.find(req.params.id);
@@ -139,14 +145,14 @@ router.post('/:id/images/:file/primary', requireAdmin, (req, res) => {
   res.json({ product: serializeProduct(saveImages(p, [req.params.file, ...list.filter((f) => f !== req.params.file)]), true) });
 });
 
-router.delete('/:id/images/:file', requireAdmin, (req, res) => {
+router.delete('/:id/images/:file', requireAdmin, asyncHandler(async (req, res) => {
   const p = db.products.find(req.params.id);
   const list = p ? imageList(p) : [];
   if (!p || !list.includes(req.params.file)) throw notFound('Image not found');
-  removeUpload('products', req.params.file);
+  await deleteImage('products', req.params.file);
   const updated = saveImages(p, list.filter((f) => f !== req.params.file));
   audit.log(req.user, 'Product image deleted', 'product', p.id, p.name);
   res.json({ product: serializeProduct(updated, true) });
-});
+}));
 
 module.exports = router;

@@ -24,7 +24,7 @@ function ImageManager({ productId, onChange }) {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     const fd = new FormData(); fd.append('image', f);
-    act(() => api.upload(`/products/${productId}/images/${file}`, fd, 'PUT'), 'Image replaced');
+    act(() => api.upload(`/products/${productId}/images/${encodeURIComponent(file)}`, fd, 'PUT'), 'Image replaced');
   };
   if (!p) return <Loading />;
   return (
@@ -35,9 +35,9 @@ function ImageManager({ productId, onChange }) {
             <img src={assetUrl(p.image_urls[i])} alt="" />
             {i === 0 && <span className="badge blue main-tag">Main</span>}
             <div className="img-actions">
-              {i > 0 && <button disabled={busy} onClick={() => act(() => api.post(`/products/${productId}/images/${file}/primary`))}>Make main</button>}
+              {i > 0 && <button disabled={busy} onClick={() => act(() => api.post(`/products/${productId}/images/${encodeURIComponent(file)}/primary`))}>Make main</button>}
               <label>Replace<input type="file" accept="image/*" hidden onChange={(e) => replace(file, e)} /></label>
-              <button className="danger" disabled={busy} onClick={async () => { if (await confirm({ title: 'Delete image?', message: 'This image will be removed.', danger: true, confirmText: 'Delete' })) act(() => api.del(`/products/${productId}/images/${file}`), 'Image deleted'); }}>Delete</button>
+              <button className="danger" disabled={busy} onClick={async () => { if (await confirm({ title: 'Delete image?', message: 'This image will be removed.', danger: true, confirmText: 'Delete' })) act(() => api.del(`/products/${productId}/images/${encodeURIComponent(file)}`), 'Image deleted'); }}>Delete</button>
             </div>
           </div>
         ))}

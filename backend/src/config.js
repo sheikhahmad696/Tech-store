@@ -65,9 +65,17 @@ module.exports = {
   // small limit. See db.js sharding.
   ROLLOVER_ROWS: Number(process.env.EXCEL_ROLLOVER_ROWS) || 1048576,
   // Vercel Blob token (Vercel only): syncs the Excel workbooks so data
-  // survives restarts and redeploys. Empty locally — plain files in
-  // backend/data/ are used instead. See VERCEL_DEPLOYMENT.md.
+  // survives restarts and redeploys, and also stores product/category
+  // photos privately under images/ (served via /api/images/… — see
+  // image-store.js), so no second store or env var is needed for photos.
+  // Empty locally — plain files in backend/data/ are used instead.
+  // See VERCEL_DEPLOYMENT.md.
   BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN || '',
+  // OPTIONAL token for a SEPARATE *public* Vercel Blob store for images.
+  // When set it takes precedence for photos; when empty (the normal case)
+  // photos use the private store above. Empty locally — images stay on
+  // disk under backend/data/uploads/ instead.
+  IMAGES_BLOB_READ_WRITE_TOKEN: process.env.IMAGES_BLOB_READ_WRITE_TOKEN || '',
   SMTP: {
     host: process.env.SMTP_HOST || '',
     port: Number(process.env.SMTP_PORT) || 587,

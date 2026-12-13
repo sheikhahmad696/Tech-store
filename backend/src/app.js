@@ -7,6 +7,7 @@ const db = require('./db');
 const { ensureSeed } = require('./seed');
 const { authenticate, optionalAuth, requireAdmin } = require('./auth');
 const settingsRoutes = require('./routes/settings');
+const { serveImage } = require('./image-store');
 const { HttpError } = require('./util');
 
 let dbInitPromise = null;
@@ -130,6 +131,12 @@ apiRouter.use('/orders', optionalAuth, require('./routes/orders'));
 apiRouter.use('/reports', authenticate, requireAdmin, require('./routes/reports'));
 apiRouter.use('/export', authenticate, requireAdmin, require('./routes/export'));
 apiRouter.use('/audit', authenticate, requireAdmin, require('./routes/audit'));
+
+// Product/category photos stored privately in the Excel Blob store are
+// streamed back out here (see image-store.js). Mounted before the API
+// router so image loads skip DB init/sync; the handler only ever serves
+// the images/ prefix of the store.
+app.get('/api/images/:subdir/:filename', serveImage);
 
 // Mount on /api
 app.use('/api', apiRouter);

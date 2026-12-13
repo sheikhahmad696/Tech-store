@@ -1,4 +1,5 @@
 const db = require('../db');
+const { imageUrl } = require('../image-store');
 const { parseTiers, serializeTiers } = require('../pricing');
 const { bad, num, round2 } = require('../util');
 
@@ -19,7 +20,10 @@ function serializeProduct(p, admin) {
   const o = {
     ...p,
     images,
-    image_urls: images.map((f) => `/uploads/products/${f}`),
+    // Stored values are a mix: full https Blob URLs (new / Vercel) and bare
+    // filenames (legacy / local dev). Blob URLs are used as-is, filenames
+    // are served from /uploads as before.
+    image_urls: images.map((f) => imageUrl('products', f)),
     tiers: parseTiers(p.quantity_tiers),
     category_name: cat ? cat.name : '',
     subcategory_name: sub ? sub.name : '',
@@ -32,7 +36,7 @@ function serializeProduct(p, admin) {
 function serializeCategory(c) {
   return {
     ...c,
-    image_url: c.image ? `/uploads/categories/${c.image}` : '',
+    image_url: c.image ? imageUrl('categories', c.image) : '',
     product_count: db.products.count((p) => p.category_id === c.id || p.subcategory_id === c.id),
   };
 }
